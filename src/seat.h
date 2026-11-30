@@ -69,6 +69,8 @@ void seat_set_name (Seat *seat, const gchar *name);
 
 void seat_set_property (Seat *seat, const gchar *name, const gchar *value);
 
+void seat_unset_property (Seat *seat, const gchar *name);
+
 const gchar *seat_get_string_property (Seat *seat, const gchar *name);
 
 gchar **seat_get_string_list_property (Seat *seat, const gchar *name);

@@ -38,6 +38,9 @@
 #include "log-file.h"
 
 static gchar *config_path = NULL;
+static gchar *log_dir = NULL;
+static gchar *run_dir = NULL;
+static gchar *cache_dir = NULL;
 static GMainLoop *loop = NULL;
 static GTimer *log_timer;
 static int log_fd = -1;
@@ -158,6 +161,211 @@ set_seat_properties (Seat *seat, const gchar *seat_name)
     g_list_free_full (sections, g_free);
 }
 
+/* Fills in what the configuration files leave out; also after a reload */
+static void
+set_config_defaults (Configuration *config)
+{
+    g_autofree gchar *default_log_dir = NULL;
+    g_autofree gchar *default_run_dir = NULL;
+    g_autofree gchar *default_cache_dir = NULL;
+    if (getuid () != 0)
+    {
+        default_log_dir = g_build_filename (g_get_user_cache_dir (), "lightdm", "log", NULL);
+        default_run_dir = g_build_filename (g_get_user_cache_dir (), "lightdm", "run", NULL);
+        default_cache_dir = g_build_filename (g_get_user_cache_dir (), "lightdm", "cache", NULL);
+    }
+    else
+    {
+        default_log_dir = g_strdup (LOG_DIR);
+        default_run_dir = g_strdup (RUN_DIR);
+        default_cache_dir = g_strdup (CACHE_DIR);
+    }
+
+    /* Set default values */
+    if (!config_has_key (config, "LightDM", "start-default-seat"))
+        config_set_boolean (config, "LightDM", "start-default-seat", TRUE);
+    if (!config_has_key (config, "LightDM", "minimum-vt"))
+        config_set_integer (config, "LightDM", "minimum-vt", 7);
+    if (!config_has_key (config, "LightDM", "guest-account-script"))
+        config_set_string (config, "LightDM", "guest-account-script", "guest-account");
+    if (!config_has_key (config, "LightDM", "greeter-user"))
+        config_set_string (config, "LightDM", "greeter-user", GREETER_USER);
+    if (!config_has_key (config, "LightDM", "lock-memory"))
+        config_set_boolean (config, "LightDM", "lock-memory", TRUE);
+    if (!config_has_key (config, "LightDM", "backup-logs"))
+        config_set_boolean (config, "LightDM", "backup-logs", TRUE);
+    if (!config_has_key (config, "LightDM", "dbus-service"))
+        config_set_boolean (config, "LightDM", "dbus-service", TRUE);
+    if (!config_has_key (config, "Seat:*", "type"))
+        config_set_string (config, "Seat:*", "type", "local");
+    if (!config_has_key (config, "Seat:*", "pam-service"))
+        config_set_string (config, "Seat:*", "pam-service", "lightdm");
+    if (!config_has_key (config, "Seat:*", "pam-autologin-service"))
+        config_set_string (config, "Seat:*", "pam-autologin-service", "lightdm-autologin");
+    if (!config_has_key (config, "Seat:*", "pam-greeter-service"))
+        config_set_string (config, "Seat:*", "pam-greeter-service", "lightdm-greeter");
+    if (!config_has_key (config, "Seat:*", "xserver-command"))
+        config_set_string (config, "Seat:*", "xserver-command", "X");
+    if (!config_has_key (config, "Seat:*", "xmir-command"))
+        config_set_string (config, "Seat:*", "xmir-command", "Xmir");
+    if (!config_has_key (config, "Seat:*", "xserver-share"))
+        config_set_boolean (config, "Seat:*", "xserver-share", TRUE);
+    if (!config_has_key (config, "Seat:*", "start-session"))
+        config_set_boolean (config, "Seat:*", "start-session", TRUE);
+    if (!config_has_key (config, "Seat:*", "allow-user-switching"))
+        config_set_boolean (config, "Seat:*", "allow-user-switching", TRUE);
+    if (!config_has_key (config, "Seat:*", "allow-guest"))
+        config_set_boolean (config, "Seat:*", "allow-guest", TRUE);
+    if (!config_has_key (config, "Seat:*", "greeter-allow-guest"))
+        config_set_boolean (config, "Seat:*", "greeter-allow-guest", TRUE);
+    if (!config_has_key (config, "Seat:*", "greeter-show-remote-login"))
+        config_set_boolean (config, "Seat:*", "greeter-show-remote-login", TRUE);
+    if (!config_has_key (config, "Seat:*", "greeter-session"))
+        config_set_string (config, "Seat:*", "greeter-session", DEFAULT_GREETER_SESSION);
+    if (!config_has_key (config, "Seat:*", "user-session"))
+        config_set_string (config, "Seat:*", "user-session", DEFAULT_USER_SESSION);
+    if (!config_has_key (config, "Seat:*", "session-wrapper"))
+        config_set_string (config, "Seat:*", "session-wrapper", "lightdm-session");
+    if (!config_has_key (config, "LightDM", "log-directory"))
+        config_set_string (config, "LightDM", "log-directory", default_log_dir);
+    if (!config_has_key (config, "LightDM", "run-directory"))
+        config_set_string (config, "LightDM", "run-directory", default_run_dir);
+    if (!config_has_key (config, "LightDM", "cache-directory"))
+        config_set_string (config, "LightDM", "cache-directory", default_cache_dir);
+    if (!config_has_key (config, "LightDM", "sessions-directory"))
+        config_set_string (config, "LightDM", "sessions-directory", SESSIONS_DIR);
+    if (!config_has_key (config, "LightDM", "remote-sessions-directory"))
+        config_set_string (config, "LightDM", "remote-sessions-directory", REMOTE_SESSIONS_DIR);
+    if (!config_has_key (config, "LightDM", "greeters-directory"))
+    {
+        g_autoptr(GPtrArray) dirs = g_ptr_array_new_with_free_func (g_free);
+        const gchar * const *data_dirs = g_get_system_data_dirs ();
+        for (int i = 0; data_dirs[i]; i++)
+            g_ptr_array_add (dirs, g_build_filename (data_dirs[i], "lightdm/greeters", NULL));
+        for (int i = 0; data_dirs[i]; i++)
+            g_ptr_array_add (dirs, g_build_filename (data_dirs[i], "xgreeters", NULL));
+        g_ptr_array_add (dirs, NULL);
+        g_autofree gchar *value = g_strjoinv (":", (gchar **) dirs->pdata);
+        config_set_string (config, "LightDM", "greeters-directory", value);
+    }
+    if (!config_has_key (config, "XDMCPServer", "hostname"))
+        config_set_string (config, "XDMCPServer", "hostname", g_get_host_name ());
+    if (!config_has_key (config, "LightDM", "logind-check-graphical"))
+        config_set_boolean (config, "LightDM", "logind-check-graphical", TRUE);
+
+    /* Override defaults */
+    if (log_dir)
+        config_set_string (config, "LightDM", "log-directory", log_dir);
+    if (run_dir)
+        config_set_string (config, "LightDM", "run-directory", run_dir);
+    if (cache_dir)
+        config_set_string (config, "LightDM", "cache-directory", cache_dir);
+}
+
+/* Keys LightDM gives a seat itself; a reload leaves them as they are when
+ * the configuration doesn't set them */
+static const gchar *seat_managed_keys[] = { "type", "exit-on-failure", NULL };
+
+static GHashTable *
+get_seat_config_keys (const gchar *seat_name)
+{
+    GHashTable *keys = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+    GList *sections = get_config_sections (seat_name);
+    for (GList *link = sections; link; link = link->next)
+    {
+        g_auto(GStrv) section_keys = config_get_keys (config_get_instance (), link->data);
+        for (gint i = 0; section_keys && section_keys[i]; i++)
+            g_hash_table_add (keys, g_strdup (section_keys[i]));
+    }
+    g_list_free_full (sections, g_free);
+
+    return keys;
+}
+
+/* Reads the configuration again (SIGHUP). The seats take their new
+ * settings, which apply to the greeters and sessions they start from now
+ * on; daemon-wide settings ([LightDM], XDMCP, VNC) keep their values until
+ * LightDM restarts. */
+static void
+reload_config (void)
+{
+    g_debug ("Reloading configuration");
+
+    Configuration *config = g_object_new (CONFIGURATION_TYPE, NULL);
+    GList *messages = NULL;
+    gboolean loaded = config_load_from_standard_locations (config, config_path, &messages);
+    for (GList *link = messages; link; link = link->next)
+        g_debug ("%s", (gchar *) link->data);
+    g_list_free_full (messages, g_free);
+    if (!loaded)
+    {
+        g_warning ("Failed to reload the configuration, keeping the current one");
+        g_object_unref (config);
+        return;
+    }
+    set_config_defaults (config);
+
+    /* Daemon-wide settings stay as they were */
+    g_auto(GStrv) groups = config_get_groups (config_get_instance ());
+    for (gint i = 0; groups[i]; i++)
+    {
+        if (g_str_has_prefix (groups[i], "Seat:"))
+            continue;
+        g_auto(GStrv) keys = config_get_keys (config_get_instance (), groups[i]);
+        for (gint j = 0; keys && keys[j]; j++)
+        {
+            g_autofree gchar *value = config_get_string (config_get_instance (), groups[i], keys[j]);
+            config_set_string (config, groups[i], keys[j], value);
+        }
+    }
+
+    GList *seats = display_manager_get_seats (display_manager);
+    g_autoptr(GPtrArray) previous_keys = g_ptr_array_new_with_free_func ((GDestroyNotify) g_hash_table_unref);
+    for (GList *link = seats; link; link = link->next)
+        g_ptr_array_add (previous_keys, get_seat_config_keys (seat_get_name (link->data)));
+
+    config_set_instance (config);
+    g_object_unref (config);
+
+    guint n = 0;
+    for (GList *link = seats; link; link = link->next, n++)
+    {
+        Seat *seat = link->data;
+        GHashTable *previous = g_ptr_array_index (previous_keys, n);
+        g_autoptr(GHashTable) current = get_seat_config_keys (seat_get_name (seat));
+
+        g_autoptr(GHashTable) managed = g_hash_table_new_full (g_str_hash, g_str_equal, NULL, g_free);
+        for (gint i = 0; seat_managed_keys[i]; i++)
+        {
+            const gchar *value = seat_get_string_property (seat, seat_managed_keys[i]);
+            if (value)
+                g_hash_table_insert (managed, (gpointer) seat_managed_keys[i], g_strdup (value));
+        }
+
+        /* Settings taken out of the configuration */
+        GHashTableIter iter;
+        gpointer key;
+        g_hash_table_iter_init (&iter, previous);
+        while (g_hash_table_iter_next (&iter, &key, NULL))
+        {
+            if (!g_hash_table_contains (current, key) &&
+                !g_strv_contains (seat_managed_keys, key))
+                seat_unset_property (seat, key);
+        }
+
+        set_seat_properties (seat, seat_get_name (seat));
+
+        /* The seat type is chosen when the seat is made */
+        for (gint i = 0; seat_managed_keys[i]; i++)
+        {
+            const gchar *value = g_hash_table_lookup (managed, seat_managed_keys[i]);
+            if (value && (strcmp (seat_managed_keys[i], "type") == 0 ||
+                          !g_hash_table_contains (current, seat_managed_keys[i])))
+                seat_set_property (seat, seat_managed_keys[i], value);
+        }
+    }
+}
+
 static void
 signal_cb (Process *process, int signum)
 {
@@ -169,9 +377,11 @@ signal_cb (Process *process, int signum)
         display_manager_stop (display_manager);
         // FIXME: Stop XDMCP server
         break;
+    case SIGHUP:
+        reload_config ();
+        break;
     case SIGUSR1:
     case SIGUSR2:
-    case SIGHUP:
         break;
     }
 }
@@ -583,9 +793,6 @@ main (int argc, char **argv)
                                                                      _("- Display Manager"));
     gboolean test_mode = FALSE;
     gchar *pid_path = "/var/run/lightdm.pid";
-    gchar *log_dir = NULL;
-    gchar *run_dir = NULL;
-    gchar *cache_dir = NULL;
     gboolean show_config = FALSE, show_version = FALSE;
     GOptionEntry options[] =
     {
@@ -737,109 +944,11 @@ main (int argc, char **argv)
     }
 
     /* If not running as root write output to directories we control */
-    g_autofree gchar *default_log_dir = NULL;
-    g_autofree gchar *default_run_dir = NULL;
-    g_autofree gchar *default_cache_dir = NULL;
-    if (getuid () != 0)
-    {
-        default_log_dir = g_build_filename (g_get_user_cache_dir (), "lightdm", "log", NULL);
-        default_run_dir = g_build_filename (g_get_user_cache_dir (), "lightdm", "run", NULL);
-        default_cache_dir = g_build_filename (g_get_user_cache_dir (), "lightdm", "cache", NULL);
-    }
-    else
-    {
-        default_log_dir = g_strdup (LOG_DIR);
-        default_run_dir = g_strdup (RUN_DIR);
-        default_cache_dir = g_strdup (CACHE_DIR);
-    }
-
     /* Load config file(s) */
     if (!config_load_from_standard_locations (config_get_instance (), config_path, &messages))
         exit (EXIT_FAILURE);
-    g_free (config_path);
 
-    /* Set default values */
-    if (!config_has_key (config_get_instance (), "LightDM", "start-default-seat"))
-        config_set_boolean (config_get_instance (), "LightDM", "start-default-seat", TRUE);
-    if (!config_has_key (config_get_instance (), "LightDM", "minimum-vt"))
-        config_set_integer (config_get_instance (), "LightDM", "minimum-vt", 7);
-    if (!config_has_key (config_get_instance (), "LightDM", "guest-account-script"))
-        config_set_string (config_get_instance (), "LightDM", "guest-account-script", "guest-account");
-    if (!config_has_key (config_get_instance (), "LightDM", "greeter-user"))
-        config_set_string (config_get_instance (), "LightDM", "greeter-user", GREETER_USER);
-    if (!config_has_key (config_get_instance (), "LightDM", "lock-memory"))
-        config_set_boolean (config_get_instance (), "LightDM", "lock-memory", TRUE);
-    if (!config_has_key (config_get_instance (), "LightDM", "backup-logs"))
-        config_set_boolean (config_get_instance (), "LightDM", "backup-logs", TRUE);
-    if (!config_has_key (config_get_instance (), "LightDM", "dbus-service"))
-        config_set_boolean (config_get_instance (), "LightDM", "dbus-service", TRUE);
-    if (!config_has_key (config_get_instance (), "Seat:*", "type"))
-        config_set_string (config_get_instance (), "Seat:*", "type", "local");
-    if (!config_has_key (config_get_instance (), "Seat:*", "pam-service"))
-        config_set_string (config_get_instance (), "Seat:*", "pam-service", "lightdm");
-    if (!config_has_key (config_get_instance (), "Seat:*", "pam-autologin-service"))
-        config_set_string (config_get_instance (), "Seat:*", "pam-autologin-service", "lightdm-autologin");
-    if (!config_has_key (config_get_instance (), "Seat:*", "pam-greeter-service"))
-        config_set_string (config_get_instance (), "Seat:*", "pam-greeter-service", "lightdm-greeter");
-    if (!config_has_key (config_get_instance (), "Seat:*", "xserver-command"))
-        config_set_string (config_get_instance (), "Seat:*", "xserver-command", "X");
-    if (!config_has_key (config_get_instance (), "Seat:*", "xmir-command"))
-        config_set_string (config_get_instance (), "Seat:*", "xmir-command", "Xmir");
-    if (!config_has_key (config_get_instance (), "Seat:*", "xserver-share"))
-        config_set_boolean (config_get_instance (), "Seat:*", "xserver-share", TRUE);
-    if (!config_has_key (config_get_instance (), "Seat:*", "start-session"))
-        config_set_boolean (config_get_instance (), "Seat:*", "start-session", TRUE);
-    if (!config_has_key (config_get_instance (), "Seat:*", "allow-user-switching"))
-        config_set_boolean (config_get_instance (), "Seat:*", "allow-user-switching", TRUE);
-    if (!config_has_key (config_get_instance (), "Seat:*", "allow-guest"))
-        config_set_boolean (config_get_instance (), "Seat:*", "allow-guest", TRUE);
-    if (!config_has_key (config_get_instance (), "Seat:*", "greeter-allow-guest"))
-        config_set_boolean (config_get_instance (), "Seat:*", "greeter-allow-guest", TRUE);
-    if (!config_has_key (config_get_instance (), "Seat:*", "greeter-show-remote-login"))
-        config_set_boolean (config_get_instance (), "Seat:*", "greeter-show-remote-login", TRUE);
-    if (!config_has_key (config_get_instance (), "Seat:*", "greeter-session"))
-        config_set_string (config_get_instance (), "Seat:*", "greeter-session", DEFAULT_GREETER_SESSION);
-    if (!config_has_key (config_get_instance (), "Seat:*", "user-session"))
-        config_set_string (config_get_instance (), "Seat:*", "user-session", DEFAULT_USER_SESSION);
-    if (!config_has_key (config_get_instance (), "Seat:*", "session-wrapper"))
-        config_set_string (config_get_instance (), "Seat:*", "session-wrapper", "lightdm-session");
-    if (!config_has_key (config_get_instance (), "LightDM", "log-directory"))
-        config_set_string (config_get_instance (), "LightDM", "log-directory", default_log_dir);
-    if (!config_has_key (config_get_instance (), "LightDM", "run-directory"))
-        config_set_string (config_get_instance (), "LightDM", "run-directory", default_run_dir);
-    if (!config_has_key (config_get_instance (), "LightDM", "cache-directory"))
-        config_set_string (config_get_instance (), "LightDM", "cache-directory", default_cache_dir);
-    if (!config_has_key (config_get_instance (), "LightDM", "sessions-directory"))
-        config_set_string (config_get_instance (), "LightDM", "sessions-directory", SESSIONS_DIR);
-    if (!config_has_key (config_get_instance (), "LightDM", "remote-sessions-directory"))
-        config_set_string (config_get_instance (), "LightDM", "remote-sessions-directory", REMOTE_SESSIONS_DIR);
-    if (!config_has_key (config_get_instance (), "LightDM", "greeters-directory"))
-    {
-        g_autoptr(GPtrArray) dirs = g_ptr_array_new_with_free_func (g_free);
-        const gchar * const *data_dirs = g_get_system_data_dirs ();
-        for (int i = 0; data_dirs[i]; i++)
-            g_ptr_array_add (dirs, g_build_filename (data_dirs[i], "lightdm/greeters", NULL));
-        for (int i = 0; data_dirs[i]; i++)
-            g_ptr_array_add (dirs, g_build_filename (data_dirs[i], "xgreeters", NULL));
-        g_ptr_array_add (dirs, NULL);
-        g_autofree gchar *value = g_strjoinv (":", (gchar **) dirs->pdata);
-        config_set_string (config_get_instance (), "LightDM", "greeters-directory", value);
-    }
-    if (!config_has_key (config_get_instance (), "XDMCPServer", "hostname"))
-        config_set_string (config_get_instance (), "XDMCPServer", "hostname", g_get_host_name ());
-    if (!config_has_key (config_get_instance (), "LightDM", "logind-check-graphical"))
-        config_set_boolean (config_get_instance (), "LightDM", "logind-check-graphical", TRUE);
-
-    /* Override defaults */
-    if (log_dir)
-        config_set_string (config_get_instance (), "LightDM", "log-directory", log_dir);
-    g_free (log_dir);
-    if (run_dir)
-        config_set_string (config_get_instance (), "LightDM", "run-directory", run_dir);
-    g_free (run_dir);
-    if (cache_dir)
-        config_set_string (config_get_instance (), "LightDM", "cache-directory", cache_dir);
-    g_free (cache_dir);
+    set_config_defaults (config_get_instance ());
 
     /* Create run and cache directories */
     g_autofree gchar *log_dir_path = config_get_string (config_get_instance (), "LightDM", "log-directory");

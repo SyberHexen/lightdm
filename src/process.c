@@ -259,6 +259,10 @@ process_start (Process *process, gboolean block)
         /* Reset SIGPIPE handler so the child has default behaviour (we disabled it at LightDM start) */
         signal (SIGPIPE, SIG_DFL);
 
+        /* LightDM catches SIGHUP (to reload its configuration); children keep
+         * ignoring it, as they did when LightDM ignored it */
+        signal (SIGHUP, SIG_IGN);
+
         execvp (argv[0], argv);
         _exit (EXIT_FAILURE);
     }
@@ -487,4 +491,5 @@ process_class_init (ProcessClass *klass)
     sigaction (SIGINT, &action, NULL);
     sigaction (SIGUSR1, &action, NULL);
     sigaction (SIGUSR2, &action, NULL);
+    sigaction (SIGHUP, &action, NULL);
 }

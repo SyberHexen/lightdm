@@ -147,6 +147,14 @@ seat_set_property (Seat *seat, const gchar *name, const gchar *value)
     g_hash_table_insert (priv->properties, g_strdup (name), g_strdup (value));
 }
 
+void
+seat_unset_property (Seat *seat, const gchar *name)
+{
+    SeatPrivate *priv = seat_get_instance_private (seat);
+    g_return_if_fail (seat != NULL);
+    g_hash_table_remove (priv->properties, name);
+}
+
 const gchar *
 seat_get_string_property (Seat *seat, const gchar *name)
 {

@@ -44,6 +44,12 @@ config_get_instance (void)
     return configuration_instance;
 }
 
+void
+config_set_instance (Configuration *config)
+{
+    g_set_object (&configuration_instance, config);
+}
+
 gboolean
 config_load_from_file (Configuration *config, const gchar *path, GList **messages, GError **error)
 {
@@ -129,7 +135,7 @@ compare_strings (gconstpointer a, gconstpointer b)
 }
 
 static void
-load_config_directory (const gchar *path, GList **messages)
+load_config_directory (Configuration *config, const gchar *path, GList **messages)
 {
     /* Find configuration files */
     g_autoptr(GError) error = NULL;
@@ -157,7 +163,7 @@ load_config_directory (const gchar *path, GList **messages)
             if (messages)
                 *messages = g_list_append (*messages, g_strdup_printf ("Loading configuration from %s", conf_path));
             g_autoptr(GError) conf_error = NULL;
-            config_load_from_file (config_get_instance (), conf_path, messages, &conf_error);
+            config_load_from_file (config, conf_path, messages, &conf_error);
             if (conf_error && !g_error_matches (conf_error, G_FILE_ERROR, G_FILE_ERROR_NOENT))
                 g_printerr ("Failed to load configuration from %s: %s\n", filename, conf_error->message);
         }
@@ -168,7 +174,7 @@ load_config_directory (const gchar *path, GList **messages)
 }
 
 static void
-load_config_directories (const gchar * const *dirs, GList **messages)
+load_config_directories (Configuration *config, const gchar * const *dirs, GList **messages)
 {
     /* Load in reverse order, because XDG_* fields are preference-ordered and the directories in front should override directories in back. */
     for (gint i = g_strv_length ((gchar **)dirs) - 1; i >= 0; i--)
@@ -176,7 +182,7 @@ load_config_directories (const gchar * const *dirs, GList **messages)
         g_autofree gchar *full_dir = g_build_filename (dirs[i], "lightdm", "lightdm.conf.d", NULL);
         if (messages)
             *messages = g_list_append (*messages, g_strdup_printf ("Loading configuration dirs from %s", full_dir));
-        load_config_directory (full_dir, messages);
+        load_config_directory (config, full_dir, messages);
     }
 }
 
@@ -185,8 +191,8 @@ config_load_from_standard_locations (Configuration *config, const gchar *config_
 {
     g_return_val_if_fail (config->priv->dir == NULL, FALSE);
 
-    load_config_directories (g_get_system_data_dirs (), messages);
-    load_config_directories (g_get_system_config_dirs (), messages);
+    load_config_directories (config, g_get_system_data_dirs (), messages);
+    load_config_directories (config, g_get_system_config_dirs (), messages);
 
     g_autofree gchar *config_d_dir = NULL;
     g_autofree gchar *path = NULL;
@@ -204,7 +210,7 @@ config_load_from_standard_locations (Configuration *config, const gchar *config_
     }
 
     if (config_d_dir)
-        load_config_directory (config_d_dir, messages);
+        load_config_directory (config, config_d_dir, messages);
 
     if (messages)
         *messages = g_list_append (*messages, g_strdup_printf ("Loading configuration from %s", path));
